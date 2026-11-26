@@ -11,6 +11,5 @@ sway-timetracker/
 *.db-wal
 *.lock
 
-# Internal design notes & dummy data
-/DESIGN.md
+# Dummy data
 /dummy_data.sql
