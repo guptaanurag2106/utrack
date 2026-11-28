@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -11,6 +12,37 @@ import (
 	"utrack/internal/storage"
 	"utrack/internal/web"
 )
+
+func TestMediaSummaryClipsRangeBoundaries(t *testing.T) {
+	db, err := storage.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open storage: %v", err)
+	}
+	defer db.Close()
+
+	day := time.Date(2026, 11, 26, 0, 0, 0, 0, time.Local)
+	start := day.Add(23*time.Hour + 30*time.Minute)
+	end := day.AddDate(0, 0, 1).Add(30 * time.Minute)
+	if err := db.InsertMedia("firefox", "Late Track", "", start, end); err != nil {
+		t.Fatalf("insert media: %v", err)
+	}
+
+	handler := web.NewServer(db, 0).Handler()
+	req := httptest.NewRequest("GET", fmt.Sprintf("/api/media?from=%d&to=%d", day.Unix(), day.AddDate(0, 0, 1).Unix()), nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/media returned status %d", rec.Code)
+	}
+
+	var mediaSummary []storage.MediaSummary
+	if err := json.Unmarshal(rec.Body.Bytes(), &mediaSummary); err != nil {
+		t.Fatalf("unmarshal media summary: %v", err)
+	}
+	if len(mediaSummary) != 1 || mediaSummary[0].DurationS != 30*60 {
+		t.Fatalf("media summary = %+v, want one 30m item", mediaSummary)
+	}
+}
 
 func TestMediaEndpointsDynamicCategorization(t *testing.T) {
 	tempDir := t.TempDir()
@@ -55,7 +87,7 @@ func TestMediaEndpointsDynamicCategorization(t *testing.T) {
 		t.Fatalf("expected 2 media summary items, got %d", len(mediaSummary))
 	}
 
-	// Spotify should be categorized as Music by default media rules
+	// Spotify should be categorised as Music by default media rules
 	foundSpotify := false
 	foundYouTube := false
 	for _, m := range mediaSummary {

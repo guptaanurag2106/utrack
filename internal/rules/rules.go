@@ -31,7 +31,7 @@ type Config struct {
 	MediaRules []MediaRule `json:"media_rules,omitempty"`
 }
 
-// DefaultMediaRules provides sensible categorization for common audio/video players.
+// DefaultMediaRules provides sensible categorisation for common audio/video players.
 var DefaultMediaRules = []MediaRule{
 	{Player: "spotify", Category: "Music", Label: "Spotify"},
 	{Player: "firefox", Pattern: `(?i)music\.youtube\.com|youtube music`, Category: "Music", Label: "YouTube Music"},

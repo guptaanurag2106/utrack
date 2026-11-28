@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -32,6 +33,13 @@ type TitleSummary struct {
 	DurationS int64  `json:"duration_s"`
 }
 
+// AppTitleSummary represents aggregated duration per title across all apps.
+type AppTitleSummary struct {
+	AppID     string `json:"app_id"`
+	Title     string `json:"title"`
+	DurationS int64  `json:"duration_s"`
+}
+
 // DailySummary represents total duration aggregated per calendar day.
 type DailySummary struct {
 	Date      string `json:"date"` // formatted "YYYY-MM-DD"
@@ -49,7 +57,7 @@ type MediaRecord struct {
 	DurationS int64  `json:"duration_s"`
 }
 
-// RawMediaRecord represents an un-categorized media playback session.
+// RawMediaRecord represents an uncategorised media playback session.
 type RawMediaRecord struct {
 	ID        int64  `json:"id"`
 	PlayerID  string `json:"player_id"`
@@ -98,7 +106,7 @@ func GetDefaultDBPath() (string, error) {
 	return "utrack.db", nil
 }
 
-// Open initializes or connects to SQLite with WAL mode enabled.
+// Open initialises or connects to SQLite with WAL mode enabled.
 func Open(path string) (*DB, error) {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -120,6 +128,25 @@ func Open(path string) (*DB, error) {
 		return nil, fmt.Errorf("init schema: %w", err)
 	}
 
+	return &DB{db: db}, nil
+}
+
+// OpenReadOnly opens an existing database without running schema setup.
+func OpenReadOnly(path string) (*DB, error) {
+	if _, err := os.Stat(path); err != nil {
+		return nil, fmt.Errorf("stat db %s: %w", path, err)
+	}
+	dsn := "file:" + path + "?mode=ro&_pragma=busy_timeout(5000)&_pragma=query_only(1)"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite db read-only: %w", err)
+	}
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	if err := db.Ping(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("ping sqlite db read-only: %w", err)
+	}
 	return &DB{db: db}, nil
 }
 
@@ -199,16 +226,18 @@ func (d *DB) InsertMedia(playerID, title, url string, start, end time.Time) erro
 	return nil
 }
 
-// GetSummary returns total duration per app between from and to unix timestamps.
+// GetSummary returns total duration per app overlapping the given range.
+// Intervals crossing either boundary are clipped instead of dropped.
 func (d *DB) GetSummary(fromUnix, toUnix int64) ([]AppSummary, error) {
 	query := `
-		SELECT app_id, SUM(duration_s) AS total_s
+		SELECT app_id, SUM(MAX(0, MIN(end_time, ?) - MAX(start_time, ?))) AS total_s
 		FROM activities
-		WHERE start_time >= ? AND end_time <= ?
+		WHERE start_time < ? AND end_time > ?
 		GROUP BY app_id
+		HAVING total_s > 0
 		ORDER BY total_s DESC
 	`
-	rows, err := d.db.Query(query, fromUnix, toUnix)
+	rows, err := d.db.Query(query, toUnix, fromUnix, toUnix, fromUnix)
 	if err != nil {
 		return nil, fmt.Errorf("query summary: %w", err)
 	}
@@ -226,15 +255,17 @@ func (d *DB) GetSummary(fromUnix, toUnix int64) ([]AppSummary, error) {
 }
 
 // GetAppTitles returns aggregated duration per title for a specific app.
+// Intervals crossing either boundary are clipped instead of dropped.
 func (d *DB) GetAppTitles(appID string, fromUnix, toUnix int64) ([]TitleSummary, error) {
 	query := `
-		SELECT title, SUM(duration_s) AS total_s
+		SELECT title, SUM(MAX(0, MIN(end_time, ?) - MAX(start_time, ?))) AS total_s
 		FROM activities
-		WHERE app_id = ? AND start_time >= ? AND end_time <= ?
+		WHERE app_id = ? AND start_time < ? AND end_time > ?
 		GROUP BY title
+		HAVING total_s > 0
 		ORDER BY total_s DESC
 	`
-	rows, err := d.db.Query(query, appID, fromUnix, toUnix)
+	rows, err := d.db.Query(query, toUnix, fromUnix, appID, toUnix, fromUnix)
 	if err != nil {
 		return nil, fmt.Errorf("query app titles: %w", err)
 	}
@@ -244,6 +275,38 @@ func (d *DB) GetAppTitles(appID string, fromUnix, toUnix int64) ([]TitleSummary,
 	for rows.Next() {
 		var s TitleSummary
 		if err := rows.Scan(&s.Title, &s.DurationS); err != nil {
+			return nil, err
+		}
+		list = append(list, s)
+	}
+	return list, rows.Err()
+}
+
+// GetTitleSummary returns the longest titles across all apps in a range.
+// A non-positive limit means no limit.
+func (d *DB) GetTitleSummary(fromUnix, toUnix int64, limit int) ([]AppTitleSummary, error) {
+	if limit <= 0 {
+		limit = -1
+	}
+	query := `
+		SELECT app_id, title, SUM(MAX(0, MIN(end_time, ?) - MAX(start_time, ?))) AS total_s
+		FROM activities
+		WHERE start_time < ? AND end_time > ?
+		GROUP BY app_id, title
+		HAVING total_s > 0
+		ORDER BY total_s DESC
+		LIMIT ?
+	`
+	rows, err := d.db.Query(query, toUnix, fromUnix, toUnix, fromUnix, limit)
+	if err != nil {
+		return nil, fmt.Errorf("query title summary: %w", err)
+	}
+	defer rows.Close()
+
+	var list []AppTitleSummary
+	for rows.Next() {
+		var s AppTitleSummary
+		if err := rows.Scan(&s.AppID, &s.Title, &s.DurationS); err != nil {
 			return nil, err
 		}
 		list = append(list, s)
@@ -265,33 +328,72 @@ func (d *DB) GetTimeBounds() (TimeBounds, error) {
 	return bounds, err
 }
 
-// GetDailyBreakdown returns aggregated durations grouped by day for a time interval.
-func (d *DB) GetDailyBreakdown(fromUnix, toUnix int64) ([]DailySummary, error) {
+// GetDailyTotals returns exact per-day durations for a range. Intervals are
+// split at local midnights, so a session crossing midnight contributes to both
+// days and DST transitions are handled by AddDate rather than +86400.
+func (d *DB) GetDailyTotals(fromUnix, toUnix int64) ([]DailySummary, error) {
 	query := `
-		SELECT strftime('%Y-%m-%d', start_time, 'unixepoch', 'localtime') AS day, SUM(duration_s) AS total_s
+		SELECT start_time, end_time
 		FROM activities
-		WHERE start_time >= ? AND end_time <= ?
-		GROUP BY day
-		ORDER BY day ASC
+		WHERE start_time < ? AND end_time > ?
+		ORDER BY start_time ASC
 	`
-	rows, err := d.db.Query(query, fromUnix, toUnix)
+	rows, err := d.db.Query(query, toUnix, fromUnix)
 	if err != nil {
-		return nil, fmt.Errorf("query daily breakdown: %w", err)
+		return nil, fmt.Errorf("query daily totals: %w", err)
 	}
 	defer rows.Close()
 
-	var list []DailySummary
+	totals := make(map[string]int64)
 	for rows.Next() {
-		var s DailySummary
-		if err := rows.Scan(&s.Date, &s.DurationS); err != nil {
+		var start, end int64
+		if err := rows.Scan(&start, &end); err != nil {
 			return nil, err
 		}
-		list = append(list, s)
+		if start < fromUnix {
+			start = fromUnix
+		}
+		if end > toUnix {
+			end = toUnix
+		}
+		if end <= start {
+			continue
+		}
+		cur := time.Unix(start, 0).In(time.Local)
+		endT := time.Unix(end, 0).In(time.Local)
+		for cur.Before(endT) {
+			next := time.Date(cur.Year(), cur.Month(), cur.Day()+1, 0, 0, 0, 0, time.Local)
+			segEnd := endT
+			if next.Before(segEnd) {
+				segEnd = next
+			}
+			totals[cur.Format("2006-01-02")] += int64(segEnd.Sub(cur).Seconds())
+			cur = segEnd
+		}
 	}
-	return list, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	days := make([]string, 0, len(totals))
+	for day := range totals {
+		days = append(days, day)
+	}
+	sort.Strings(days)
+
+	list := make([]DailySummary, 0, len(days))
+	for _, day := range days {
+		list = append(list, DailySummary{Date: day, DurationS: totals[day]})
+	}
+	return list, nil
 }
 
-// GetTimeline returns chronological activities within the given time range.
+// GetDailyBreakdown returns aggregated durations grouped by local day.
+func (d *DB) GetDailyBreakdown(fromUnix, toUnix int64) ([]DailySummary, error) {
+	return d.GetDailyTotals(fromUnix, toUnix)
+}
+
+// GetTimeline returns chronological activities overlapping the given range.
 func (d *DB) GetTimeline(fromUnix, toUnix int64, limit int) ([]ActivityRecord, error) {
 	if limit <= 0 || limit > 5000 {
 		limit = 1000
@@ -299,11 +401,11 @@ func (d *DB) GetTimeline(fromUnix, toUnix int64, limit int) ([]ActivityRecord, e
 	query := `
 		SELECT id, app_id, title, start_time, end_time, duration_s
 		FROM activities
-		WHERE start_time >= ? AND end_time <= ?
+		WHERE start_time < ? AND end_time > ?
 		ORDER BY start_time ASC
 		LIMIT ?
 	`
-	rows, err := d.db.Query(query, fromUnix, toUnix, limit)
+	rows, err := d.db.Query(query, toUnix, fromUnix, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query timeline: %w", err)
 	}
@@ -320,15 +422,40 @@ func (d *DB) GetTimeline(fromUnix, toUnix int64, limit int) ([]ActivityRecord, e
 	return list, rows.Err()
 }
 
-// GetRawMediaSessions returns all media sessions within the given time range.
+// GetTimelineAll returns every activity overlapping the given range.
+func (d *DB) GetTimelineAll(fromUnix, toUnix int64) ([]ActivityRecord, error) {
+	query := `
+		SELECT id, app_id, title, start_time, end_time, duration_s
+		FROM activities
+		WHERE start_time < ? AND end_time > ?
+		ORDER BY start_time ASC
+	`
+	rows, err := d.db.Query(query, toUnix, fromUnix)
+	if err != nil {
+		return nil, fmt.Errorf("query timeline: %w", err)
+	}
+	defer rows.Close()
+
+	var list []ActivityRecord
+	for rows.Next() {
+		var r ActivityRecord
+		if err := rows.Scan(&r.ID, &r.AppID, &r.Title, &r.StartTime, &r.EndTime, &r.DurationS); err != nil {
+			return nil, err
+		}
+		list = append(list, r)
+	}
+	return list, rows.Err()
+}
+
+// GetRawMediaSessions returns all media sessions overlapping the given range.
 func (d *DB) GetRawMediaSessions(fromUnix, toUnix int64) ([]RawMediaRecord, error) {
 	query := `
 		SELECT id, player_id, title, url, start_time, end_time, duration_s
 		FROM media_sessions
-		WHERE start_time >= ? AND end_time <= ?
+		WHERE start_time < ? AND end_time > ?
 		ORDER BY start_time ASC
 	`
-	rows, err := d.db.Query(query, fromUnix, toUnix)
+	rows, err := d.db.Query(query, toUnix, fromUnix)
 	if err != nil {
 		return nil, fmt.Errorf("query raw media sessions: %w", err)
 	}
@@ -353,11 +480,11 @@ func (d *DB) GetRawMediaTimeline(fromUnix, toUnix int64, limit int) ([]RawMediaR
 	query := `
 		SELECT id, player_id, title, url, start_time, end_time, duration_s
 		FROM media_sessions
-		WHERE start_time >= ? AND end_time <= ?
+		WHERE start_time < ? AND end_time > ?
 		ORDER BY start_time ASC
 		LIMIT ?
 	`
-	rows, err := d.db.Query(query, fromUnix, toUnix, limit)
+	rows, err := d.db.Query(query, toUnix, fromUnix, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query raw media timeline: %w", err)
 	}

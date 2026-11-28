@@ -31,7 +31,7 @@ type Server struct {
 	port     int
 }
 
-// NewServer initializes a dashboard HTTP server.
+// NewServer initialises a dashboard HTTP server.
 func NewServer(db *storage.DB, port int) *Server {
 	if port <= 0 {
 		port = 8080
@@ -220,9 +220,19 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 	grouped := make(map[groupKey]int64)
 
 	for _, m := range rawSessions {
+		start, end := m.StartTime, m.EndTime
+		if start < from {
+			start = from
+		}
+		if end > to {
+			end = to
+		}
+		if end <= start {
+			continue
+		}
 		cat, label := rCfg.CategorizeMedia(m.PlayerID, m.Title, m.URL)
 		key := groupKey{category: cat, playerID: m.PlayerID, label: label}
-		grouped[key] += m.DurationS
+		grouped[key] += end - start
 	}
 
 	result := make([]storage.MediaSummary, 0, len(grouped))

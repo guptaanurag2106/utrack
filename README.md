@@ -15,11 +15,12 @@ A lightweight, zero-polling screen time tracking daemon and local web dashboard 
 - **Zero-CPU Polling:** Native Sway IPC event client (`$SWAYSOCK`), waking only on window focus or title transitions.
 - **Low Footprint:** Pure Go implementation (~15-20 MB RSS) using zero-CGO SQLite (`modernc.org/sqlite`).
 - **Debounced Titles:** 5-second window title debounce prevents database churn from video timestamps or live doc edits.
-- **Title Categorization:** Group noisy browser tabs and windows into clean categories using regex rules.
+- **Title Categorisation:** Group noisy browser tabs and windows into clean categories using regex rules.
 - **Media Tracking:** Listens on D-Bus MPRIS2 to track audio/video playback duration — YouTube, YouTube Music, Spotify, VLC, and more — independently of which window has focus.
 - **Lock/Suspend Awareness:** Pauses tracking while the screen is locked (swayidle hooks) and discards wall-clock gaps longer than a threshold (suspend/shutdown) — only genuinely active time is counted.
 - **Empty-Workspace Exclusion:** Focus on an empty workspace counts as no activity.
 - **On-Demand Local UI:** Pure vanilla HTML5/CSS/Canvas dashboard with collapsible title accordions, timeline hover, and day drilldown with dark/light themes.
+- **Terminal Dashboard:** `utrack status` is a dependency-free ANSI TUI with today's highlights, all-time context, a 24-hour strip, scrolling timeline, date navigation, adaptive detail levels, and a 60-second auto-refresh. It uses the alternate screen in fullscreen mode and a one-shot `--plain` mode for scrollback/scripts.
 - **Single-Instance Safety:** POSIX `flock` prevents multiple concurrent daemons.
 
 ---
@@ -90,8 +91,39 @@ Notes:
 | `utrack web [--port 8080] [--no-open]` | Launches local dashboard and auto-opens default browser |
 | `utrack pause [REASON]`    | Pause activity tracking (default reason: `manual`)  |
 | `utrack resume [REASON]`   | Resume activity tracking (default reason: `manual`) |
-| `utrack status`            | CLI summary of today's screen time and daemon state |
+| `utrack status`            | Fullscreen TUI dashboard (auto-refreshes every 60s) |
+| `utrack status --plain`    | Print one snapshot and exit (no alternate screen)   |
 | `utrack clear [--force]`   | Purges activity logs and reclaims disk space        |
+
+### Status TUI
+
+`utrack status` opens a fullscreen alternate-screen dashboard on a TTY and exits on `q`/`Esc`/`Ctrl+C`; the previous terminal contents are restored. It reloads every 60 seconds, so the “as of” time and totals stay current. When stdin or stdout is not a TTY (or `TERM=dumb`) it automatically falls back to a one-shot plain snapshot.
+
+`--plain` prints once and exits. It does not show daemon status, a timestamp, or auto-refresh.
+
+```bash
+utrack status                          # fullscreen, today, detail 2
+utrack status --plain --detail 1       # compact snapshot
+utrack status --date yesterday         # inspect a previous day
+utrack status --date 2026-11-15 --detail 3
+utrack status --plain --no-colour --ascii
+```
+
+Flags: `--date/-d` (`YYYY-MM-DD`, `today`, `yesterday`), `--detail/-l` (`1` minimal, `2` standard, `3` full), `--plain`, `--no-colour` (`--no-color` is accepted as an alias), `--ascii`.
+
+Keys: `q` quit, `?` help, `h`/`l` or arrows change day, `t` today, `+`/`-` change detail, `r` refresh, `j`/`k` and `PgUp`/`PgDn` scroll, `g`/`G` jump to top/bottom. Mouse wheel scrolling is enabled in fullscreen mode.
+
+Reading the dashboard:
+
+- **`TOP APP`** — the application with the most active time on the selected day; `TOP APPS` ranks all applications.
+- **`SESSIONS`** — continuous runs in one application. A run ends when the focused app changes or there is a gap of more than two minutes.
+- **`switches`** — changes of focused application.
+- **`PEAK HOUR`** — the clock hour with the most active time, not the longest uninterrupted stretch.
+- **`HOURS 00h … 23h`** — the 24-hour activity strip, from 00:00 through 23:00.
+- **`HIGHEST`** — the recorded day with the most active time.
+- **`OVERALL`** — all-time totals; `7D AVG` covers the seven days before the selected date.
+
+Fullscreen mode shows `daemon running`/`daemon stopped` and, when space allows, a single `as of` timestamp; the footer shows `auto 60s` where space permits. `--plain` is a snapshot, so it omits all three.
 
 Pause/resume commands talk to the running daemon over Sway IPC tick events and exit with an error if the daemon isn't running.
 
@@ -138,7 +170,7 @@ _(Requires `exec systemctl --user import-environment SWAYSOCK WAYLAND_DISPLAY` i
 The config file has two independent sections:
 
 - **`rules`** — regex patterns matched against window titles to group browser tabs and windows into labelled categories.
-- **`media_rules`** — matched against MPRIS player name and playback URL/title to categorize media sessions into `Music` or `Video`.
+- **`media_rules`** — matched against MPRIS player name and playback URL/title to categorise media sessions into `Music` or `Video`.
 
 For `media_rules`, `player` is a substring match against the MPRIS well-known name (e.g. `firefox`, `spotify`, `vlc`). `pattern` is an optional regex matched against the track URL or title — useful to split a browser player (Firefox) into YouTube vs YouTube Music vs Netflix based on the URL the page reports via MPRIS metadata.
 

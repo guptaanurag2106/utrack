@@ -48,7 +48,7 @@ func main() {
 	case "pause", "resume":
 		runTrackerControl(cmd, os.Args[2:])
 	case "status":
-		runStatus()
+		runStatus(os.Args[2:])
 	case "clear":
 		runClear(os.Args[2:])
 	case "help", "-h", "--help":
@@ -71,7 +71,8 @@ Commands:
   web [--port P] [--no-open] Launch the local dashboard web interface (default port: 8080)
   pause [REASON]            Pause activity tracking (default reason: manual)
   resume [REASON] Resume activity tracking (default reason: manual)
-  status          Show current tracker status and today's summary
+  status [--date D] [--detail N] [--plain] [--no-colour] [--ascii]
+                            Show the interactive dashboard (--plain: print once)
   clear [--force] Clear all stored activity logs from the database
   help            Show this help text`)
 }
@@ -326,67 +327,6 @@ func runWeb(args []string) {
 	if err := srv.Start(!*noOpen); err != nil {
 		log.Fatalf("[web] server failed: %v", err)
 	}
-}
-
-func runStatus() {
-	lockPath := getLockPath()
-	fl, err := lock.Acquire(lockPath)
-	isRunning := false
-	if err != nil {
-		isRunning = true
-	} else {
-		_ = fl.Release()
-	}
-
-	statusStr := "STOPPED"
-	if isRunning {
-		statusStr = "RUNNING"
-	}
-
-	dbPath, err := storage.GetDefaultDBPath()
-	if err != nil {
-		fmt.Printf("Daemon Status: %s\nError locating database: %v\n", statusStr, err)
-		return
-	}
-
-	db, err := storage.Open(dbPath)
-	if err != nil {
-		fmt.Printf("Daemon Status: %s\nDatabase: %s (unreachable)\n", statusStr, dbPath)
-		return
-	}
-	defer db.Close()
-
-	now := time.Now()
-	startOfDay := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
-	endOfDay := startOfDay + 86400
-
-	summaries, err := db.GetSummary(startOfDay, endOfDay)
-	var totalSecs int64
-	for _, s := range summaries {
-		totalSecs += s.DurationS
-	}
-
-	fmt.Printf("Daemon Status:    %s\n", statusStr)
-	fmt.Printf("Database Path:    %s\n", dbPath)
-	fmt.Printf("Today's Time:     %s\n", formatDuration(totalSecs))
-	fmt.Printf("Tracked Apps:     %d\n", len(summaries))
-	if len(summaries) > 0 {
-		fmt.Printf("Top Application:  %s (%s)\n", summaries[0].AppID, formatDuration(summaries[0].DurationS))
-	}
-}
-
-func formatDuration(s int64) string {
-	if s < 60 {
-		return fmt.Sprintf("%ds", s)
-	}
-	m := s / 60
-	s = s % 60
-	if m < 60 {
-		return fmt.Sprintf("%dm %ds", m, s)
-	}
-	h := m / 60
-	m = m % 60
-	return fmt.Sprintf("%dh %dm", h, m)
 }
 
 func runClear(args []string) {
